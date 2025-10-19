@@ -1,0 +1,40 @@
+fastapi
+uvicorn[standard]
+
+# For PostgreSQL
+sqlalchemy
+psycopg2-binary
+
+# For Redis
+redis>=4.2.0
+
+# For file uploads
+python-multipart
+
+# For background tasks
+celery
+
+# For OCR
+pytesseract
+Pillow
+
+# For Image Preprocessing
+opencv-python-headless
+
+# For handling PDFs
+pdfplumber
+pdf2image
+
+# For LLM Integration
+google-generativeai
+
+# For authentication and password hashing (good practice)
+passlib[bcrypt]
+python-jose[cryptography]
+
+# For sending emails (OTP)
+aiosmtplib
+email-validator
+
+# For server-sent events
+sse-starlette
