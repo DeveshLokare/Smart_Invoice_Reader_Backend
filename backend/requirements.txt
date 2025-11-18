@@ -38,3 +38,6 @@ email-validator
 
 # For server-sent events
 sse-starlette
+
+# cloud storage
+google-cloud-storage

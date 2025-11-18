@@ -10,6 +10,8 @@ from celery import Celery
 from pdf2image import convert_from_path
 from backend.database import SessionLocal, redis_client
 from backend.models import Invoice, InvoiceStatus
+from google.cloud import storage
+import tempfile
 
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
@@ -137,10 +139,12 @@ def run_async(coro):
         loop.close()
         asyncio.set_event_loop(None) 
 
-
+# --- Configure GCS Client ---
+storage_client = storage.Client()
+BUCKET_NAME = os.getenv("GCS_BUCKET_NAME")
 
 @celery.task
-def process_invoice_task(invoice_id: int):
+def process_invoice_task(invoice_id: int, file_path: str):
     db = SessionLocal()
     invoice = None
     task_status = "FAILED"
@@ -148,13 +152,22 @@ def process_invoice_task(invoice_id: int):
 
     try:
         invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
-        if not invoice or not invoice.file_path:
-            print(f"Invoice not found or file path is missing for id {invoice_id}")
-            return {"invoice_id": invoice_id, "status": "not_found"}
+        if not invoice:
+            print(f"Invoice not found for id {invoice_id}")
+            return
+        if not BUCKET_NAME:
+            raise Exception("Cloud Storage bucket not configured in worker.")
+        
+        bucket = storage_client.bucket(BUCKET_NAME)
+        blob = bucket.blob(file_path)
+        
+        # Use tempfile to securely create a temporary file
+        with tempfile.NamedTemporaryFile(suffix=os.path.splitext(file_path)[1]) as temp_file:
+            blob.download_to_filename(temp_file.name)
+            print(f"--- [Invoice ID: {invoice_id}] Downloaded {file_path} to {temp_file.name} ---")
 
-       
-        extracted_text = extract_text_from_file(invoice.file_path, invoice_id)
-        invoice.extracted_text = extracted_text
+            # 2. Process the *temporary file*
+            extracted_text = extract_text_from_file(temp_file.name, invoice_id)
         
         structured_data = extract_structured_data(extracted_text)
         print("--- Structured Data from LLM ---")

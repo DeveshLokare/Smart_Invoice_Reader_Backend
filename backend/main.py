@@ -14,6 +14,8 @@ from .worker import process_invoice_task
 from . import models, schemas, crud, auth, database, middleware
 from sse_starlette.sse import EventSourceResponse
 from typing import List
+from google.cloud import storage # <-- Add this
+import uuid # <-- Add this
 
 
 async def send_otp_email(email: str, otp: str):
@@ -164,35 +166,56 @@ def read_root():
     return {"message": "Invoice processing service is running!"}
 
 # --- INVOICE ROUTES ---
+# --- Configure GCS Client ---
+storage_client = storage.Client()
+BUCKET_NAME = os.getenv("GCS_BUCKET_NAME")
+
 @app.post("/invoices/")
 async def upload_invoice(
     file: UploadFile, 
     db: Session = Depends(database.get_db), 
     current_user: models.User = Depends(auth.get_current_user)
 ):
-    file_path = os.path.join(UPLOADS_DIR, file.filename)
+    if not BUCKET_NAME:
+        raise HTTPException(status_code=500, detail="Cloud Storage bucket not configured.")
 
-    with open(file_path, "wb") as buffer:
-        buffer.write(await file.read())
+    # 1. Create a unique filename to prevent overwrites
+    file_extension = os.path.splitext(file.filename)[1]
+    unique_filename = f"{current_user.id}/{uuid.uuid4()}{file_extension}"
+    
+    # 2. Upload the file to Cloud Storage
+    try:
+        bucket = storage_client.bucket(BUCKET_NAME)
+        blob = bucket.blob(unique_filename)
+        
+        # Read file into memory and upload
+        file_content = await file.read()
+        blob.upload_from_string(
+            file_content,
+            content_type=file.content_type
+        )
+    except Exception as e:
+        print(f"Failed to upload to GCS: {e}")
+        raise HTTPException(status_code=500, detail="Failed to upload file.")
 
+    # 3. Save the *GCS path* to the database, not a local path
     new_invoice = models.Invoice(
-        filename=file.filename, 
-        file_path=file_path, 
+        filename=file.filename, # Still save the original filename
+        file_path=unique_filename, # Save the GCS object name
         user_id=current_user.id 
     )
-    
     db.add(new_invoice)
     db.commit()
     db.refresh(new_invoice)
 
-    process_invoice_task.delay(new_invoice.id)
+    # 4. Send the GCS path to the worker
+    process_invoice_task.delay(new_invoice.id, unique_filename) # <-- Pass the GCS path
     
     return {
         "message": f"Invoice '{file.filename}' received and is now processing.",
         "invoice_id": new_invoice.id,
         "status": new_invoice.status
     }
-
 # --- SSE ENDPOINT FOR REAL-TIME UPDATES ---
 @app.get("/events")
 async def sse_events(
